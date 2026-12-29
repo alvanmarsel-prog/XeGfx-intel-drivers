@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
 typedef struct CMBaseProtocolVTable CMBaseProtocolVTable;
 typedef struct CMBaseProtocolTable CMBaseProtocolTable;
 #include "../third_party/webkit-spi/CMBaseObjectSPI.h"
@@ -420,7 +421,15 @@ static bool airplay_on(void)
     IOObjectRelease(it);
     return on;
 }
-static bool inside_session(void)
+static bool ffmpeg_discovery(void)
+{
+    int enabled = 0;
+    size_t size = sizeof enabled;
+    return !strcmp(getprogname(), "ffmpeg") &&
+           sysctlbyname("debug.xeaccel_ffmpeg", &enabled, &size, NULL, 0) == 0 && enabled;
+}
+
+static bool inside_session(bool ffmpeg)
 {
     if (!strcmp(getprogname(), "AirPlayXPCHelper")) return false;
     if (!strcmp(getprogname(), "VTEncoderXPCService") && airplay_on()) return false;
@@ -428,7 +437,11 @@ static bool inside_session(void)
     const int n = backtrace(bt, 64);
     for (int i = 0; i < n; i++) {
         Dl_info di;
-        if (dladdr(bt[i], &di) && di.dli_sname && (strstr(di.dli_sname, "VTCompressionSession") || strstr(di.dli_sname, "VTVideoEncoder"))) return true;
+        if (!dladdr(bt[i], &di) || !di.dli_sname) continue;
+        if (ffmpeg) {
+            // Allow discovery during Create; switching encoders during frame submission is too late.
+            if (strstr(di.dli_sname, "VTCompressionSessionEncodeFrame")) return true;
+        } else if (strstr(di.dli_sname, "VTCompressionSession") || strstr(di.dli_sname, "VTVideoEncoder")) return true;
     }
     return false;
 }
@@ -438,7 +451,8 @@ void xevtenc_register(int rating, uint64_t gpu)
 {
     gLog = getenv("XEVT_LOG") != NULL;
     if (getenv("XEVT_NO_ENC")) return;
-    if (!getenv("XEVT_LATE") && inside_session()) { LOG("loaded inside a compression session (%s): no encoders here", getprogname()); return; }
+    const bool ffmpeg = ffmpeg_discovery();
+    if (!getenv("XEVT_LATE") && inside_session(ffmpeg)) { LOG("loaded inside a compression session (%s): no encoders here", getprogname()); return; }
     xeenc_log = enc_err;
     typedef OSStatus (*RegFn)(FourCharCode, CFDictionaryRef, void *);
     RegFn reg = (RegFn)dlsym(RTLD_DEFAULT, "VTRegisterVideoEncoderWithInfo");
@@ -465,6 +479,19 @@ void xevtenc_register(int rating, uint64_t gpu)
             CFRelease(g);
         }
         LOG("registered %s encoder -> %d (rating %d)", i ? "HEVC" : "H.264", (int)reg(codecs[i].c, d, (void *)create_instance), rating);
+        if (ffmpeg) {
+            // VT can retry below the Apple encoder's rating when Metal loads during the first session.
+            const int retryRating = -50;
+            CFNumberRef retry = CFNumberCreate(NULL, kCFNumberIntType, &retryRating);
+            CFStringRef id = CFStringCreateWithFormat(NULL, NULL, CFSTR("%@.s1"), codecs[i].id);
+            if (retry && id) {
+                CFDictionarySetValue(d, CFSTR("VTRating"), retry);
+                CFDictionarySetValue(d, CFSTR("CMClassImplementationID"), id);
+                LOG("ffmpeg retry registration -> %d", (int)reg(codecs[i].c, d, (void *)create_instance));
+            }
+            if (id) CFRelease(id);
+            if (retry) CFRelease(retry);
+        }
         CFRelease(d); CFRelease(sel);
     }
     CFRelease(both); CFRelease(nr);
