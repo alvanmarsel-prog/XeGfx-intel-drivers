@@ -1,0 +1,11 @@
+long-h264-0.mov 60 3600 continuous PTS 60.000000
+long-hevc-0.mov 60 3600 continuous PTS 60.000000
+low-h264-0.mov 60 300 continuous PTS 5.000000
+pattern-h264-0.mov 30 30 continuous PTS 1.000000
+pattern-h264-1.mov 30 30 continuous PTS 1.000000
+pattern-hevc-0.mov 30 30 continuous PTS 1.000000
+pattern-hevc-1.mov 30 30 continuous PTS 1.000000
+smoke-h264-0.mov 30 30 continuous PTS 1.000000
+smoke-h264-1.mov 30 30 continuous PTS 1.000000
+smoke-hevc-0.mov 30 30 continuous PTS 1.000000
+smoke-hevc-1.mov 30 30 continuous PTS 1.000000

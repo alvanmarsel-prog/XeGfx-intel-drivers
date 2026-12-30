@@ -1,0 +1,11 @@
+low-h264-0 0 0 2 ['1', '300'] ['300'] True
+pattern-h264-0 0 0 2 ['1', '30'] ['30'] True
+pattern-h264-1 0 0 2 ['1', '30'] ['30'] True
+pattern-hevc-0 0 0 2 ['1', '30'] ['30'] True
+pattern-hevc-1 0 0 2 ['1', '30'] ['30'] True
+smoke-h264-0 0 0 2 ['1', '30'] ['30'] True
+smoke-h264-1 0 0 2 ['1', '30'] ['30'] True
+smoke-hevc-0 0 0 2 ['1', '30'] ['30'] True
+smoke-hevc-1 0 0 2 ['1', '30'] ['30'] True
+long-h264-0 0 0 2 ['1', '3600'] ['3600'] True
+long-hevc-0 0 0 2 ['1', '3600'] ['3600'] True

@@ -1,0 +1,133 @@
+--- a/libavcodec/videotoolboxenc.c
++++ b/libavcodec/videotoolboxenc.c
+@@ -261,6 +261,7 @@
+     int frames_after;
+     bool constant_bit_rate;
+ 
++    int xegfx;
+     int allow_sw;
+     int require_sw;
+     double alpha_quality;
+@@ -1158,6 +1159,52 @@
+         return AVERROR_EXTERNAL;
+     }
+ 
++    if (__builtin_available(macOS 10.13, *)) {
++        CFStringRef wanted = CFDictionaryGetValue(enc_info, kVTVideoEncoderSpecification_EncoderID);
++        if (wanted) {
++            CFTypeRef actual = NULL;
++            OSStatus rc = VTSessionCopyProperty(*session, kVTCompressionPropertyKey_EncoderID,
++                                                kCFAllocatorDefault, &actual);
++            int match = !rc && actual && CFEqual(actual, wanted);
++            if (actual) CFRelease(actual);
++            if (!match) {
++                av_log(avctx, AV_LOG_ERROR, "XeGfx session identity mismatch (status %d)\n", (int)rc);
++                return AVERROR_EXTERNAL;
++            }
++            // Both sessions must start at the requested rate, even before
++            // the first pair of timestamps is available to the encoder.
++            if (avctx->framerate.num > 0 && avctx->framerate.den > 0) {
++                double fps = av_q2d(avctx->framerate);
++                CFNumberRef rate = CFNumberCreate(NULL, kCFNumberDoubleType, &fps);
++                if (!rate)
++                    return AVERROR(ENOMEM);
++                rc = VTSessionSetProperty(*session, kVTCompressionPropertyKey_ExpectedFrameRate, rate);
++                CFRelease(rate);
++                if (rc) {
++                    av_log(avctx, AV_LOG_ERROR, "XeGfx frame rate rejected (%d)\n", (int)rc);
++                    return AVERROR_EXTERNAL;
++                }
++            }
++            // macOS may reject low-delay selection before consulting third-party
++            // encoders. Set it on the verified XeGfx instance, as in xelowlat.c.
++            if ((avctx->flags & AV_CODEC_FLAG_LOW_DELAY) && avctx->codec_id == AV_CODEC_ID_H264) {
++                CFStringRef key = compat_keys.kVTVideoEncoderSpecification_EnableLowLatencyRateControl;
++                CFTypeRef applied = NULL;
++                rc = VTSessionSetProperty(*session, key, kCFBooleanTrue);
++                if (!rc)
++                    rc = VTSessionCopyProperty(*session, key, kCFAllocatorDefault, &applied);
++                match = !rc && applied && CFEqual(applied, kCFBooleanTrue);
++                if (applied) CFRelease(applied);
++                if (!match) {
++                    av_log(avctx, AV_LOG_ERROR, "XeGfx low-delay property failed (%d)\n", (int)rc);
++                    return AVERROR_EXTERNAL;
++                }
++                av_log(avctx, AV_LOG_VERBOSE, "Verified XeGfx low-delay property\n");
++            }
++            av_log(avctx, AV_LOG_VERBOSE, "Verified XeGfx %s session\n", avcodec_get_name(avctx->codec_id));
++        }
++    }
++
+ #if defined (MAC_OS_X_VERSION_10_13) && (MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_13)
+     if (__builtin_available(macOS 10.13, *)) {
+         status = VTCopySupportedPropertyDictionaryForEncoder(avctx->width,
+@@ -1581,6 +1628,30 @@
+     }
+ 
+     return 0;
++}
++
++// T14 local build. Retain the module for as long as VT may call its callbacks.
++static pthread_once_t xe_once = PTHREAD_ONCE_INIT;
++static int xe_status = AVERROR_EXTERNAL;
++
++static void xe_register(void)
++{
++    void *module = dlopen("/Library/GPUBundles/nvmtl-xe/libnmxvt.dylib", RTLD_NOW | RTLD_LOCAL);
++    int32_t (*reg)(int);
++    if (!module) {
++        av_log(NULL, AV_LOG_ERROR, "XeGfx load failed: %s\n", dlerror());
++        return;
++    }
++    reg = (int32_t (*)(int))dlsym(module, "NMXVT_Register");
++    if (!reg) {
++        av_log(NULL, AV_LOG_ERROR, "NMXVT_Register unavailable: %s\n", dlerror());
++        return;
++    }
++    if (reg(1200) != 0) {
++        av_log(NULL, AV_LOG_ERROR, "XeGfx registration failed\n");
++        return;
++    }
++    xe_status = 0;
+ }
+ 
+ static int vtenc_configure_encoder(AVCodecContext *avctx)
+@@ -1644,6 +1715,19 @@
+     if (!enc_info) return AVERROR(ENOMEM);
+ 
+ #if !TARGET_OS_IPHONE
++    if (vtctx->xegfx && !vtctx->require_sw &&
++        (codec_type == kCMVideoCodecType_H264 || codec_type == kCMVideoCodecType_HEVC)) {
++        CFStringRef encoder = codec_type == kCMVideoCodecType_H264
++                             ? CFSTR("org.xegfx.videoencoder.avc")
++                             : CFSTR("org.xegfx.videoencoder.hevc");
++        pthread_once(&xe_once, xe_register);
++        if (xe_status) {
++            CFRelease(enc_info);
++            return xe_status;
++        }
++        // The very same specification is passed to extradata and frame sessions.
++        CFDictionarySetValue(enc_info, kVTVideoEncoderSpecification_EncoderID, encoder);
++    }
+     if(vtctx->require_sw) {
+         CFDictionarySetValue(enc_info,
+                              compat_keys.kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
+@@ -1660,7 +1744,8 @@
+ #endif
+ 
+     // low-latency mode: eliminate frame reordering, follow a one-in-one-out encoding mode
+-    if ((avctx->flags & AV_CODEC_FLAG_LOW_DELAY) && avctx->codec_id == AV_CODEC_ID_H264) {
++    if ((avctx->flags & AV_CODEC_FLAG_LOW_DELAY) && avctx->codec_id == AV_CODEC_ID_H264 &&
++        !CFDictionaryContainsKey(enc_info, kVTVideoEncoderSpecification_EncoderID)) {
+         CFDictionarySetValue(enc_info,
+                              compat_keys.kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
+                              kCFBooleanTrue);
+@@ -2831,6 +2916,8 @@
+ 
+ #define VE AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
+ #define COMMON_OPTIONS \
++    { "xegfx", "Register and select the installed XeGfx encoder before both sessions", OFFSET(xegfx), AV_OPT_TYPE_BOOL, \
++        { .i64 = 1 }, 0, 1, VE }, \
+     { "allow_sw", "Allow software encoding", OFFSET(allow_sw), AV_OPT_TYPE_BOOL, \
+         { .i64 = 0 }, 0, 1, VE }, \
+     { "require_sw", "Require software encoding", OFFSET(require_sw), AV_OPT_TYPE_BOOL, \
