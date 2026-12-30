@@ -3,7 +3,7 @@
 # Load the XeGfx codecs before ffmpeg creates its first VideoToolbox session.
 set -eu
 
-library=/Library/GPUBundles/nvmtl-xe/libnmxvt.dylib
+library=${XEGFX_VT_LIB:-/Library/GPUBundles/nvmtl-xe/libnmxvt.dylib}
 if [ ! -r "$library" ]; then
     printf 'xegfx-ffmpeg: XeGfx VideoToolbox library not found: %s\n' "$library" >&2
     exit 1
@@ -15,4 +15,4 @@ if ! command -v "$ffmpeg" >/dev/null 2>&1; then
     exit 127
 fi
 
-DYLD_INSERT_LIBRARIES="$library" exec "$ffmpeg" "$@"
+DYLD_INSERT_LIBRARIES="${library}${DYLD_INSERT_LIBRARIES:+:$DYLD_INSERT_LIBRARIES}" exec "$ffmpeg" "$@"
