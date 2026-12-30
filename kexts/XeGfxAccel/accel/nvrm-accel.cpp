@@ -95,9 +95,6 @@ static int gNvAccelArmed = 0;
 // a headless GPU hands frames to another GPU's WindowServer through system memory, so IOSurfaces must be copied out.
 static int gNvHeadless = 0;
 #ifdef NMX_XEGFX
-static int gXeFfmpeg = 0;
-SYSCTL_INT(_debug, OID_AUTO, xeaccel_ffmpeg, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeFfmpeg, 0,
-           "first-session VideoToolbox encoder discovery for ffmpeg");
 // Dual-GPU mode (an Intel iGPU next to another GPU and its driver, e.g. NullMoth's NVIDIA one): the Metal plugin reports
 // the Intel device as lowPower, so apps and frameworks that want the discrete GPU pick the other one and the Intel GPU
 // stays the default and the compositor. -1 = automatic (on when another IOAccelerator exists), 0 = off, 1 = on.
@@ -1185,17 +1182,6 @@ public:
             // plugin. It is on the PCI device, not here: VideoToolbox looks for it from the Metal device down, and finding it
             // there would mean a VA driver bundle, which we do not have.
             { int on = 0; if (PE_parse_boot_argn("-xegfxairplay", &on, sizeof on) && getProvider()) getProvider()->setProperty("IOGVACodec", "XeGfx"); }
-            // Request encoder discovery during session creation, before ffmpeg asks for parameter sets.
-            int ffmpeg = 0;
-            if (PE_parse_boot_argn("-xegfxffmpeg", &ffmpeg, sizeof ffmpeg)) {
-                if (OSDictionary *caps = OSDictionary::withCapacity(1)) {
-                    setProperty("IOGVAHEVCEncodeCapabilities", caps);
-                    caps->release();
-                    setProperty("IOGVAHEVCEncode", "1");
-                    setProperty("IOGVACodec", "XeGfx");
-                    gXeFfmpeg = 1;
-                }
-            }
             ALOG("Intel accelerator over XeGfx: watching for NMIntelFB (head 4); register with sysctl debug.xeaccelfb=1");
             if (OSDictionary *im = serviceMatching("NMIntelFB")) {
                 fIntelNote = addMatchingNotification(gIOFirstPublishNotification, im, &NVAccel::fbPublished, this, nullptr, 0);
@@ -3121,7 +3107,6 @@ static void nvaccelInstallSysctl(void)
 #ifdef NMX_XEGFX
     { int d = 0; if (PE_parse_boot_argn("xegfxdual", &d, sizeof d)) gXeDual = d ? 1 : 0; }
     sysctl_register_oid(&sysctl__debug_xeaccel_dual);
-    sysctl_register_oid(&sysctl__debug_xeaccel_ffmpeg);
 #endif
 #ifndef NMX_ACCEL
     sysctl_register_oid(&sysctl__debug_xeaccel_headless);
